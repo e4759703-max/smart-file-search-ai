@@ -1,0 +1,80 @@
+name: Build APK from ZIP
+
+# 1) ارفع ملف المشروع (ZIP) إلى جذر المستودع (أو ارفع المشروع مفكوكاً مباشرة).
+# 2) أي push يشغّل البناء، أو شغّله يدوياً من Actions > Run workflow.
+# 3) ينزل الـ APK من Releases ومن Artifacts.
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate project (unzip if a ZIP is in the repo)
+        id: find
+        shell: bash
+        run: |
+          set -e
+          ZIP=$(find . -maxdepth 2 -type f -iname '*.zip' -not -path './.git/*' | head -n 1)
+          if [ -n "$ZIP" ]; then
+            echo "Found ZIP: $ZIP"
+            rm -rf "$RUNNER_TEMP/proj" && mkdir -p "$RUNNER_TEMP/proj"
+            unzip -q -o "$ZIP" -d "$RUNNER_TEMP/proj"
+            SRC="$RUNNER_TEMP/proj"
+          else
+            echo "No ZIP found, using repository root"
+            SRC="$GITHUB_WORKSPACE"
+          fi
+          SETTINGS=$(find "$SRC" -maxdepth 4 -type f \( -name settings.gradle.kts -o -name settings.gradle \) -not -path '*/node_modules/*' | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::No settings.gradle(.kts) found. Make sure the ZIP contains the Android project."
+            exit 1
+          fi
+          DIR=$(dirname "$SETTINGS")
+          echo "Project dir: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.5"
+
+      - name: Build debug APK
+        working-directory: ${{ steps.find.outputs.dir }}
+        shell: bash
+        run: |
+          if [ -x ./gradlew ]; then ./gradlew assembleDebug --no-daemon --stacktrace
+          else gradle assembleDebug --no-daemon --stacktrace; fi
+
+      - name: Collect APK
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          find "${{ steps.find.outputs.dir }}" -name '*.apk' -path '*outputs/apk*' -exec cp {} "$GITHUB_WORKSPACE/out/" \;
+          ls -la "$GITHUB_WORKSPACE/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmartFileSearchAI-apk
+          path: out/*.apk
+
+      - name: Publish APK as a Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          files: out/*.apk
